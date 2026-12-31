@@ -45,6 +45,11 @@ A big library, still on the 4S: 5,000 four-second MP3s with 417 covers, 1,000 at
 those 5,000 then took 26.2 s, 19.6 MB/s, the same as into an empty library, because importing overlaps with sending.
 `integrity_check` was ok, Music played from it, and removing all 5,110 took 27 s.
 
+iPhone 5, 6.1.4, a real collection after deleting the old iTunes library in Settings: 1,122 songs, 10,417 MB in 387.4 s
+(26.9 MB/s), 39.3 s of it importing alongside. The reset had left albums, artists, play counts and covers, but no songs.
+
+Eight good MP3s were refused at first: an APE tag at the end had binary data in `XLastScheduled`, which must be text.
+
 Not measured: a single 16 GB transfer.
 `lctouch shot` and taps gave only a black picture here; `playctl` controls Music without the screen.
 

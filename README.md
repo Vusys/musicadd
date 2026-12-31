@@ -9,7 +9,7 @@ musicadd list                            # songs, with their IDs
 musicadd remove ID...                    # removes songs and their files
 ```
 
-An iPhone 4S took 220 songs (1 GB) in 50 seconds, and 99 FLAC songs, converted on the way, in 39.
+An iPhone 5 took 1,122 songs (10.4 GB) in 6 minutes 27 seconds. On an iPhone 4S, 99 FLAC songs took 39 seconds, converting included.
 
 MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, Ogg, Opus, APE, WavPack and anything above
 48 kHz is converted to AAC first, which needs `ffmpeg`. Your own files are never changed. Options for `add`:

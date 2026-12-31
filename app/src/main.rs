@@ -122,7 +122,7 @@ fn read_all(files: &[PathBuf], options: &Options) -> (Vec<Track>, Covers, usize)
                             found.0.push(track);
                         }
                         Err(e) => {
-                            eprintln!("Skipped {}: {e}", path.display());
+                            eprintln!("Skipped {}: {e:#}", path.display());
                             found.2 += 1;
                         }
                     }
@@ -278,7 +278,7 @@ fn send_all(
             match file {
                 Ok((bytes, path)) => ready.push((Song { bytes, ..t.song.clone() }, t.cover, path, converted, t.song.bytes)),
                 Err(e) => {
-                    eprintln!("{}Skipped {}: {e}", if show { "\r" } else { "" }, t.path.display());
+                    eprintln!("{}Skipped {}: {e:#}", if show { "\r" } else { "" }, t.path.display());
                     all.failed += 1;
                 }
             }

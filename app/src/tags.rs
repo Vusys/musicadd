@@ -11,12 +11,12 @@ use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
-/// Folders are searched for anything that looks like music. Files named directly are always tried.
+/// Folders are searched for anything that looks like music, which leaves out videos. Files named directly are always tried.
 pub fn find(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    const MUSIC: [&str; 13] = ["mp3", "m4a", "m4b", "mp4", "aac", "flac", "ogg", "opus", "wav", "aif", "aiff", "ape", "wv"];
+    const MUSIC: [&str; 12] = ["mp3", "m4a", "m4b", "aac", "flac", "ogg", "opus", "wav", "aif", "aiff", "ape", "wv"];
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))? {
             let entry = entry?;
@@ -47,6 +47,24 @@ fn text(s: Option<impl AsRef<str>>) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Some software ends MP3s with an APE tag that breaks the format's own rules, and lofty then refuses the whole file.
+/// The ID3 tags have everything that matters here, so this reads the file as if the APE tag weren't there.
+fn read_without_ape(path: &Path) -> Result<TaggedFile> {
+    let mut data = std::fs::read(path)?;
+    // The size of the ID3v2 tag, whose cover could contain anything, in four bytes of seven bits.
+    let audio =
+        if data.starts_with(b"ID3") && data.len() > 10 { 10 + data[6..10].iter().fold(0, |n, b| n << 7 | usize::from(b & 127)) } else { 0 };
+    let after = data.get(audio..).unwrap_or_default();
+    if let Some(ape) = after.windows(8).position(|w| w == b"APETAGEX") {
+        let id3v1 = data[data.len().saturating_sub(128)..].to_vec();
+        data.truncate(audio + ape);
+        if id3v1.starts_with(b"TAG") {
+            data.extend(id3v1);
+        }
+    }
+    Ok(Probe::with_file_type(Cursor::new(data), FileType::Mpeg).read()?)
+}
+
 /// The song, how to send it, and its cover exactly as it is in the file.
 pub fn read(path: &Path, options: &Options) -> Result<(Track, Option<Vec<u8>>)> {
     let probe = Probe::open(path)?.guess_file_type()?;
@@ -56,7 +74,10 @@ pub fn read(path: &Path, options: &Options) -> Result<(Track, Option<Vec<u8>>)> 
     } else {
         None
     };
-    let file: TaggedFile = probe.read()?;
+    let file: TaggedFile = match probe.read() {
+        Err(_) if format == FileType::Mpeg => read_without_ape(path)?,
+        other => other?,
+    };
     let sound = file.properties();
     let apple_lossless = codec == Some(Mp4Codec::ALAC);
     let sound = Sound {
@@ -115,4 +136,40 @@ pub fn shrink(cover: &[u8]) -> Option<Vec<u8>> {
     let mut jpeg = Vec::new();
     small.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88)).ok()?;
     Some(jpeg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// XLastScheduled holds binary data but is marked as text, as found in real files.
+    #[test]
+    fn a_broken_ape_tag_costs_nothing() {
+        let path = std::env::temp_dir().join(format!("musicadd-ape-{}.mp3", std::process::id()));
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=5", "-metadata", "title=Fine", "-metadata", "track=8/9"])
+            .arg(&path)
+            .status();
+        assert!(ok.unwrap().success());
+        let clean = read(&path, &Options::default()).unwrap().0.song;
+
+        let mut item = [4u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        item.extend(b"XLastScheduled\0\xff\xfe\x80\x01");
+        let part = |flags: u32| {
+            let mut h = b"APETAGEX".to_vec();
+            for n in [2000, item.len() as u32 + 32, 1, flags, 0, 0] {
+                h.extend(n.to_le_bytes());
+            }
+            h
+        };
+        let mut data = std::fs::read(&path).unwrap();
+        data.extend([part(0xa000_0000), item.clone(), part(0x8000_0000)].concat());
+        std::fs::write(&path, &data).unwrap();
+
+        assert!(lofty::read_from_path(&path).is_err(), "lofty copes by itself now, so read_without_ape can go");
+        let song = read(&path, &Options::default()).unwrap().0.song;
+        assert_eq!((song.title.as_str(), song.track, song.ms), ("Fine", Some(8), clean.ms));
+        assert_eq!(song.bytes, data.len() as u64);
+        std::fs::remove_file(path).unwrap();
+    }
 }
