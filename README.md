@@ -28,10 +28,11 @@ MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, 
 
 ## Install
 
-You need a jailbroken device on iOS 6, and 64-bit Linux with `usbmuxd`. Get both files from the
+You need a jailbroken device on iOS 6, and 64-bit Linux with `usbmuxd`. Both files are in the
 [latest release](https://github.com/Vusys/musicadd/releases/latest).
 
-1. Phone: copy the `.deb` to it and run `dpkg -i` on that as root. Open Music once if you never have.
+1. Phone: add `http://vusys.github.io/cydia` in Cydia under Manage > Sources and install musicadd from there, or copy the
+   `.deb` to the phone and run `dpkg -i` on it as root. Open Music once if you never have.
 2. Computer: unpack the `.tar.gz` and put `musicadd` somewhere on your `PATH`, such as `~/.local/bin`.
 3. Plug the phone in and run `musicadd phones` to see that it's there.
 
