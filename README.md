@@ -16,6 +16,7 @@ MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, 
 
 - `--lossless`: convert lossless music to Apple Lossless instead of AAC
 - `--shrink`: convert Apple Lossless files to AAC too, to save space
+- `--keep-art`: keep the cover inside each song too
 - `-v` or `--verbose`: show each song as it is sent, and what the phone has added
 - `--bitrate N`: kbit/s for converted AAC, 64 to 320 (256 if you don't say)
 
@@ -37,6 +38,12 @@ You need a jailbroken device on iOS 6, and Linux with `usbmuxd`.
 
 The phone only listens on 127.0.0.1, so it can't be reached over Wi-Fi. There is no password: any computer the phone is
 plugged into, and any app on it, could use it.
+
+Covers go into Music's own store, once per album, and are left out of the songs themselves to save space. So treat the phone
+as a copy: songs taken back off it have no cover inside.
+
+Deleting music in Settings leaves its covers on the phone. `musicadd covers` on the phone lists covers no song uses, and
+`musicadd covers delete` deletes them.
 
 Syncing with iTunes afterwards is untested, and may erase songs that iTunes didn't add.
 Songs are kept in `/var/mobile/Media/MusicAdd`.

@@ -1,7 +1,7 @@
 Package: com.vusys.musicadd
 Name: musicadd
 Depends: firmware (>= 6.0), firmware (<< 7.0)
-Version: 0.1
+Version: 0.2
 Architecture: iphoneos-arm
 Description: Adds and removes music over USB, without iTunes. Used by the musicadd app on your computer.
 Maintainer: Vusys

@@ -2,6 +2,7 @@
 //   musicadd serve       talks to the computer on stdin/stdout. launchd starts it (see layout/) when the computer connects.
 //   musicadd list        prints the library
 //   musicadd remove ID...
+//   musicadd covers      lists covers that no song uses, by ID. "covers delete" deletes them
 //
 // serve: every message is a 4-byte big-endian length and a binary plist. Requests, and their answers:
 //   {op: hello}                         {version, free, ios, model}
@@ -212,10 +213,18 @@ int main(int c, char **v) { @autoreleasepool {
     if (getuid() != 501) return fail(@"run as root or mobile");
     setenv("HOME", "/var/mobile", 1);
     if (c == 2 && !strcmp(v[1], "serve")) return serve();
-    BOOL remove = c > 2 && !strcmp(v[1], "remove");
-    if (!remove && !(c == 2 && !strcmp(v[1], "list"))) return fail(@"usage: musicadd serve | list | remove ID...");
+    BOOL remove = c > 2 && !strcmp(v[1], "remove"), covers = c > 1 && !strcmp(v[1], "covers");
+    BOOL drop = covers && c == 3 && !strcmp(v[2], "delete");
+    if (!remove && !(covers && (c == 2 || drop)) && !(c == 2 && !strcmp(v[1], "list"))) return fail(@"usage: musicadd serve | list | remove ID... | covers [delete]");
     NSString *why = MAOpen();
     if (why) return fail(why);
+    if (covers) {
+        NSArray *unused = MAUnusedCovers();
+        if (!drop) { for (NSNumber *n in unused) printf("%s\n", n.stringValue.UTF8String); return 0; }
+        MADropCovers(unused);
+        printf("deleted %u covers\n", (unsigned)unused.count);
+        return 0;
+    }
     if (!remove) {
         for (NSDictionary *s in MAList()) printf("%lld\t%s\t%s\t%s\n", [[s objectForKey:@"id"] longLongValue], [[s objectForKey:@"title"] UTF8String],
             [[s objectForKey:@"artist"] UTF8String], [[s objectForKey:@"path"] UTF8String]);

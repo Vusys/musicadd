@@ -1,11 +1,12 @@
 mod convert;
 mod phone;
 mod progress;
+mod strip;
 mod tags;
 mod usb;
 
 use anyhow::{Context, Result, bail, ensure};
-use convert::{Options, Plan, Queue};
+use convert::{Made, Options, Plan, Queue};
 use phone::{Added, Hello, Link, List, Removed, Request, Song};
 use progress::Progress;
 use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
@@ -27,6 +28,7 @@ Music the phone can't play, such as FLAC, is converted to AAC. That needs ffmpeg
 
   --lossless    convert lossless music to Apple Lossless instead, which takes three to four times the space
   --shrink      convert Apple Lossless files to AAC too, to save space
+  --keep-art    keep the cover inside each song too. Music has its own copy, so this only takes space
   -v, --verbose show each song as it is sent, and what the phone has added
   --bitrate N   kbit/s for converted AAC, 64 to 320. The default is 256";
 
@@ -45,6 +47,8 @@ struct Track {
     song: Song,
     cover: Option<u64>,
     plan: Plan,
+    /// Bytes of pictures in the file that won't be sent.
+    art: u64,
     rate: u32,
     channels: u8,
 }
@@ -73,6 +77,7 @@ fn options(args: &[String]) -> Result<(Options, bool, Vec<PathBuf>)> {
             "-v" | "--verbose" => verbose = true,
             "--lossless" => o.lossless = true,
             "--shrink" => o.shrink = true,
+            "--keep-art" => o.keep_art = true,
             "--bitrate" => {
                 o.bitrate = args
                     .next()
@@ -177,9 +182,13 @@ fn add(paths: &[PathBuf], options: Options, verbose: bool) -> Result<()> {
     }
     let total: u64 = tracks.iter().map(|t| t.song.bytes).sum();
     let converting = tracks.iter().filter(|t| t.plan != Plan::AsIs).count();
-    let about = if converting > 0 { "about " } else { "" };
+    let art: u64 = tracks.iter().map(|t| t.art).sum();
+    let about = if converting > 0 || art > 0 { "about " } else { "" };
     println!("Sending {} songs, {about}{} MB, to {} on iOS {}", tracks.len(), total / 1_000_000, hello.model, hello.ios);
     ensure!(total <= hello.free, "not enough space: the phone has room for {} MB", hello.free / 1_000_000);
+    if art >= 1_000_000 {
+        println!("Leaving out {} MB of covers inside the songs, as Music has its own", art / 1_000_000);
+    }
     if converting > 0 {
         let ffmpeg = std::process::Command::new("ffmpeg").arg("-version").output();
         ensure!(ffmpeg.is_ok_and(|o| o.status.success()), "{converting} songs need converting, and ffmpeg isn't installed");
@@ -278,13 +287,22 @@ fn send_all(
     while from < tracks.len() {
         let end = batch_end(tracks, from, |i| queue.ready(i));
         queue.allow(end + AHEAD);
-        let mut ready = Vec::new(); // song, file to send, whether to delete it afterwards, estimated size
+        let mut ready = Vec::new(); // song, cover, original file, what to send instead, estimated size
         for (i, t) in tracks.iter().enumerate().take(end).skip(from) {
-            let made = queue.take(i);
-            let converted = made.is_some();
-            let file = made.unwrap_or_else(|| Ok(t.path.clone())).and_then(|p| Ok((p.metadata()?.len(), p)));
-            match file {
-                Ok((bytes, path)) => ready.push((Song { bytes, ..t.song.clone() }, t.cover, path, converted, t.song.bytes)),
+            let made = match queue.take(i) {
+                Some(Err(_)) if t.plan == Plan::AsIs => None, // the cover won't come out: send it along
+                other => other,
+            };
+            let ready_song = made.transpose().and_then(|made| {
+                let bytes = match &made {
+                    None => t.path.metadata()?.len(),
+                    Some(Made::Converted(p)) => p.metadata()?.len(),
+                    Some(Made::Stripped(patch)) => patch.len(),
+                };
+                Ok((bytes, made))
+            });
+            match ready_song {
+                Ok((bytes, made)) => ready.push((Song { bytes, ..t.song.clone() }, t.cover, &t.path, made, t.song.bytes)),
                 Err(e) => {
                     progress.line(&format!("Skipped {}: {e:#}", t.path.display()), true);
                     all.failed += 1;
@@ -318,8 +336,13 @@ fn send_all(
         for (_, p) in &pictures {
             link.write_all(p)?;
         }
-        for (song, _, path, converted, estimate) in &ready {
-            let mut file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+        for (song, _, path, made, estimate) in &ready {
+            let file: Result<Box<dyn Read + '_>> = match made {
+                None => File::open(path).map(|f| Box::new(f) as _).map_err(Into::into),
+                Some(Made::Converted(p)) => File::open(p).map(|f| Box::new(f) as _).map_err(Into::into),
+                Some(Made::Stripped(patch)) => patch.open(path),
+            };
+            let mut file = file.with_context(|| format!("can't open {}", path.display()))?;
             let mut left = song.bytes;
             while left > 0 {
                 let n = buf.len().min(left as usize);
@@ -331,13 +354,13 @@ fn send_all(
             }
             songs += 1;
             expected += estimate;
-            if *converted {
-                std::fs::remove_file(path)?;
+            if let Some(Made::Converted(p)) = made {
+                std::fs::remove_file(p)?;
             }
             progress.update(songs, all.bytes, expected);
             progress.detail(|| {
                 let artist = song.artist.as_deref().map(|a| format!("{a} - ")).unwrap_or_default();
-                let how = if *converted { ", converted" } else { "" };
+                let how = if matches!(made, Some(Made::Converted(_))) { ", converted" } else { "" };
                 format!("[{songs}/{}] {artist}{} ({:.1} MB{how})", tracks.len(), song.title, song.bytes as f32 / 1e6)
             });
         }
@@ -352,7 +375,7 @@ mod tests {
 
     fn track(album: &str, path: &str, bytes: u64) -> Track {
         let song = Song { title: "x".into(), album: Some(album.into()), bytes, ext: "mp3", ..Song::default() };
-        Track { path: path.into(), song, cover: None, plan: Plan::AsIs, rate: 44_100, channels: 2 }
+        Track { path: path.into(), song, cover: None, plan: Plan::AsIs, art: 0, rate: 44_100, channels: 2 }
     }
 
     #[test]

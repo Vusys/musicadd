@@ -1,6 +1,7 @@
 //! Turns music the phone can't play into something it can, with ffmpeg, a little ahead of the songs being sent.
 
 use crate::Track;
+use crate::strip::{self, Patch};
 use anyhow::{Context, Result, bail, ensure};
 use lofty::file::AudioFile;
 use std::collections::HashMap;
@@ -24,12 +25,13 @@ pub enum Plan {
 pub struct Options {
     pub lossless: bool,
     pub shrink: bool,
+    pub keep_art: bool,
     pub bitrate: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { lossless: false, shrink: false, bitrate: 256 }
+        Options { lossless: false, shrink: false, keep_art: false, bitrate: 256 }
     }
 }
 
@@ -143,10 +145,20 @@ struct State {
     next: usize,
     limit: usize,
     stop: bool,
-    done: HashMap<usize, Result<PathBuf>>,
+    done: HashMap<usize, Result<Made>>,
 }
 
-/// Worker threads convert songs in order. The sender says how far ahead they may get, which limits the disk space used.
+/// What to send instead of the original file.
+pub enum Made {
+    Converted(PathBuf),
+    Stripped(Patch),
+}
+
+fn needs_work(t: &Track) -> bool {
+    t.plan != Plan::AsIs || t.art > 0
+}
+
+/// Worker threads convert songs, or take the cover out, in order. The sender says how far ahead they may get, which limits the disk space used.
 pub struct Queue<'a> {
     tracks: &'a [Track],
     options: Options,
@@ -157,22 +169,21 @@ pub struct Queue<'a> {
 
 impl<'a> Queue<'a> {
     pub fn new(tracks: &'a [Track], options: Options) -> Result<Self> {
-        let needed = tracks.iter().any(|t| t.plan != Plan::AsIs);
-        let shop = if needed { Some(Workshop::open()?) } else { None };
+        let converting = tracks.iter().any(|t| t.plan != Plan::AsIs);
+        let shop = if converting { Some(Workshop::open()?) } else { None };
         Ok(Queue { tracks, options, shop, state: Mutex::default(), changed: Condvar::new() })
     }
 
     pub fn workers(&self) -> usize {
-        if self.shop.is_none() { 0 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) }
+        if !self.tracks.iter().any(needs_work) { 0 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) }
     }
 
     pub fn work(&self) {
-        let Some(shop) = &self.shop else { return };
         loop {
             let i = {
                 let mut s = self.state.lock().unwrap();
                 loop {
-                    while s.next < self.tracks.len() && self.tracks[s.next].plan == Plan::AsIs {
+                    while s.next < self.tracks.len() && !needs_work(&self.tracks[s.next]) {
                         s.next += 1;
                     }
                     if s.stop || s.next >= self.tracks.len() {
@@ -186,8 +197,14 @@ impl<'a> Queue<'a> {
                 s.next += 1;
                 s.next - 1
             };
-            let to = shop.dir.join(format!("{i}.m4a"));
-            let result = run(&self.tracks[i], &to, &self.options).map(|()| to);
+            let track = &self.tracks[i];
+            let result = match &self.shop {
+                Some(shop) if track.plan != Plan::AsIs => {
+                    let to = shop.dir.join(format!("{i}.m4a"));
+                    run(track, &to, &self.options).map(|()| Made::Converted(to))
+                }
+                _ => strip::without_art(&track.path, track.song.ext == "m4a").map(Made::Stripped),
+            };
             self.state.lock().unwrap().done.insert(i, result);
             self.changed.notify_all();
         }
@@ -199,12 +216,12 @@ impl<'a> Queue<'a> {
     }
 
     pub fn ready(&self, i: usize) -> bool {
-        self.tracks[i].plan == Plan::AsIs || self.state.lock().unwrap().done.contains_key(&i)
+        !needs_work(&self.tracks[i]) || self.state.lock().unwrap().done.contains_key(&i)
     }
 
-    /// Waits for a song to be converted. None if it didn't need to be.
-    pub fn take(&self, i: usize) -> Option<Result<PathBuf>> {
-        if self.tracks[i].plan == Plan::AsIs {
+    /// Waits for a song. None if the original can go as it is.
+    pub fn take(&self, i: usize) -> Option<Result<Made>> {
+        if !needs_work(&self.tracks[i]) {
             return None;
         }
         let mut s = self.state.lock().unwrap();

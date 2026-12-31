@@ -49,12 +49,15 @@ fn text(s: Option<impl AsRef<str>>) -> Option<String> {
 }
 
 /// Some software ends MP3s with an APE tag that breaks the format's own rules, and lofty then refuses the whole file.
-/// The ID3 tags have everything that matters here, so this reads the file as if the APE tag weren't there.
-fn read_without_ape(path: &Path) -> Result<TaggedFile> {
-    let mut data = std::fs::read(path)?;
+/// The ID3 tags have everything that matters here, so this reads such a file as if the APE tag weren't there.
+pub fn read_mp3(data: &[u8]) -> Result<TaggedFile> {
+    if let Ok(file) = Probe::with_file_type(Cursor::new(data), FileType::Mpeg).read() {
+        return Ok(file);
+    }
     // The size of the ID3v2 tag, whose cover could contain anything, in four bytes of seven bits.
     let audio =
         if data.starts_with(b"ID3") && data.len() > 10 { 10 + data[6..10].iter().fold(0, |n, b| n << 7 | usize::from(b & 127)) } else { 0 };
+    let mut data = data.to_vec();
     let after = data.get(audio..).unwrap_or_default();
     if let Some(ape) = after.windows(8).position(|w| w == b"APETAGEX") {
         let id3v1 = data[data.len().saturating_sub(128)..].to_vec();
@@ -76,7 +79,7 @@ pub fn read(path: &Path, options: &Options) -> Result<(Track, Option<Vec<u8>>)> 
         None
     };
     let file: TaggedFile = match probe.read() {
-        Err(_) if format == FileType::Mpeg => read_without_ape(path)?,
+        Err(_) if format == FileType::Mpeg => read_mp3(&std::fs::read(path)?)?,
         other => other?,
     };
     let sound = file.properties();
@@ -98,16 +101,20 @@ pub fn read(path: &Path, options: &Options) -> Result<(Track, Option<Vec<u8>>)> 
     };
     let bytes = convert::estimate(plan, path.metadata()?.len(), ms, options);
     let mut song = Song { ext, kind, ms, bytes, ..Song::default() };
-    let mut cover = None;
+    let (mut cover, mut art) = (None, 0);
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
         fill(&mut song, tag);
         let front = tag.pictures().iter().find(|p| p.pic_type() == PictureType::CoverFront);
+        if plan == Plan::AsIs && !options.keep_art {
+            art = tag.pictures().iter().map(|p| p.data().len() as u64).sum();
+            song.bytes = song.bytes.saturating_sub(art).max(1);
+        }
         cover = front.or_else(|| tag.pictures().first()).map(|p| p.data().to_vec());
     }
     if song.title.is_empty() {
         song.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
-    Ok((Track { path: path.into(), song, cover: None, plan, rate: sound.rate, channels: sound.channels }, cover))
+    Ok((Track { path: path.into(), song, cover: None, plan, art, rate: sound.rate, channels: sound.channels }, cover))
 }
 
 fn fill(song: &mut Song, tag: &Tag) {
@@ -187,7 +194,7 @@ mod tests {
         data.extend([part(0xa000_0000), item.clone(), part(0x8000_0000)].concat());
         std::fs::write(&path, &data).unwrap();
 
-        assert!(lofty::read_from_path(&path).is_err(), "lofty copes by itself now, so read_without_ape can go");
+        assert!(lofty::read_from_path(&path).is_err(), "lofty copes by itself now, so read_mp3 can go");
         let song = read(&path, &Options::default()).unwrap().0.song;
         assert_eq!((song.title.as_str(), song.track, song.ms), ("Fine", Some(8), clean.ms));
         assert_eq!(song.bytes, data.len() as u64);

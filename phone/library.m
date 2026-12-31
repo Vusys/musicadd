@@ -96,16 +96,24 @@ static void unlinkCover(NSNumber *cover) {
     rmdir(folder.fileSystemRepresentation); // only goes if it is empty
 }
 
-// Deletes covers that no song, album or artist uses any more. Only ever given covers of songs we removed.
+// Deletes covers that no song, album, artist or composer uses any more. Only ever given covers of songs we removed.
 static void dropCovers(NSArray *covers) {
     for (NSNumber *c in covers) {
         NSString *sql = [NSString stringWithFormat:@"SELECT 1 FROM item_extra WHERE artwork_cache_id=%1$@ UNION ALL SELECT 1 FROM album WHERE artwork_cache_id=%1$@ "
-            "UNION ALL SELECT 1 FROM album_artist WHERE artwork_cache_id=%1$@ LIMIT 1", c];
+            "UNION ALL SELECT 1 FROM album_artist WHERE artwork_cache_id=%1$@ UNION ALL SELECT 1 FROM composer WHERE artwork_cache_id=%1$@ LIMIT 1", c];
         if (!c.longLongValue || numbers(sql).count) continue;
         SEND(BOOL, id)(lib, @selector(deleteArtworkForCacheID:), c);
         unlinkCover(c);
     }
 }
+
+// IDs of covers that nothing in the library uses. Deleting music in Settings leaves these behind.
+NSArray *MAUnusedCovers(void) {
+    return numbers(@"SELECT DISTINCT cache_id FROM artwork_info WHERE cache_id<>0 AND cache_id NOT IN (SELECT artwork_cache_id FROM item_extra) "
+        "AND cache_id NOT IN (SELECT artwork_cache_id FROM album) AND cache_id NOT IN (SELECT artwork_cache_id FROM album_artist) AND cache_id NOT IN (SELECT artwork_cache_id FROM composer)");
+}
+
+void MADropCovers(NSArray *covers) { dropCovers(covers); }
 
 // Songs need path, size and pid. "cover" is an index into covers. Returns nil, or why nothing was added.
 NSString *MAAdd(NSArray *input, NSArray *covers) {

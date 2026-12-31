@@ -50,6 +50,10 @@ iPhone 5, 6.1.4, a real collection after deleting the old iTunes library in Sett
 
 Eight good MP3s were refused at first: an APE tag at the end had binary data in `XLastScheduled`, which must be text.
 
+Covers embedded in the songs of that collection: 1,132 pictures, 257 MB, 112 different ones. Music's own store needed 16 MB
+for all of them, and shows covers without the embedded ones. Deleting music in Settings had left 1,759 covers (240 MB).
+`item_extra`, `album`, `album_artist` and `composer` all point at covers: check all four before deleting one.
+
 Not measured: a single 16 GB transfer.
 `lctouch shot` and taps gave only a black picture here; `playctl` controls Music without the screen.
 
