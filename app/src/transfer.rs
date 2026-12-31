@@ -244,7 +244,6 @@ fn transfer(link: &mut dyn Link, tracks: &[Track], covers: &Covers, job: &Job, t
                 match phone::receive::<Added>(&mut *replies)? {
                     Ok(a) => {
                         (added, ms) = (added + a.added, ms + a.ms);
-                        progress.detail(|| format!("The phone added {} songs in {:.1} s, {added} so far", a.added, a.ms as f32 / 1000.0));
                     }
                     Err(e) => {
                         progress.line(&format!("A batch wasn't added: {e}"), true);

@@ -23,7 +23,7 @@ MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, 
 - `--lossless`: convert lossless music to Apple Lossless instead of AAC
 - `--shrink`: convert Apple Lossless files to AAC too, to save space
 - `--keep-art`: keep the cover inside each song too
-- `-v` or `--verbose`: show each song as it is sent, and what the phone has added
+- `-v` or `--verbose`: show each song as it is sent
 - `--bitrate N`: kbit/s for converted AAC, 64 to 320 (256 if you don't say)
 
 ## Install

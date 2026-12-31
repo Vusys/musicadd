@@ -82,7 +82,7 @@ struct SendArgs {
     /// Show what would happen, and change nothing
     #[arg(short = 'n', long)]
     dry_run: bool,
-    /// Show each song as it is sent, and what the phone has added
+    /// Show each song as it is sent
     #[arg(short, long)]
     verbose: bool,
 }
