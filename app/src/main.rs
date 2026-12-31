@@ -300,7 +300,15 @@ fn send_all(
         let mut order: Vec<u64> = ready.iter().filter_map(|r| r.1).collect();
         order.sort_unstable();
         order.dedup();
-        let pictures: Vec<(u64, Vec<u8>)> = order.iter().filter_map(|h| Some((*h, tags::shrink(&covers[h])?))).collect();
+        let mut pictures: Vec<(u64, Vec<u8>)> = Vec::new();
+        for h in order {
+            if let Some(p) = tags::shrink(&covers[&h]) {
+                pictures.push((h, p));
+            } else if let Some((song, ..)) = ready.iter().find(|r| r.1 == Some(h)) {
+                let album = song.album.as_ref().unwrap_or(&song.title);
+                progress.line(&format!("No cover for {album}: musicadd can't read the picture in its files"), true);
+            }
+        }
         for (song, cover, ..) in &mut ready {
             song.cover = pictures.iter().position(|(h, _)| Some(*h) == *cover).map(|i| i as u32);
         }

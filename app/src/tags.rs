@@ -4,6 +4,7 @@ use crate::Track;
 use crate::convert::{self, Options, Plan, Sound};
 use crate::phone::Song;
 use anyhow::{Context, Result, bail};
+use image::ImageFormat;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -124,12 +125,14 @@ fn fill(song: &mut Song, tag: &Tag) {
     song.compilation = tag.get_string(ItemKey::FlagCompilation).is_some_and(|v| v.trim() == "1");
 }
 
-/// Covers bigger than any iOS 6 screen shows them only slow the phone down. Returns None for pictures it can't use.
+/// The cover as JPEG or PNG, and no bigger than an iOS 6 screen needs, since that only slows the phone down.
+/// Returns None for pictures it can't read.
 pub fn shrink(cover: &[u8]) -> Option<Vec<u8>> {
     const MAX: u32 = 1024;
-    let picture = image::load_from_memory(cover).ok()?;
+    let format = image::guess_format(cover).ok()?;
+    let picture = image::load_from_memory_with_format(cover, format).ok()?;
     let fits = picture.width() <= MAX && picture.height() <= MAX;
-    if fits && cover.len() < 1 << 20 {
+    if fits && cover.len() < 1 << 20 && matches!(format, ImageFormat::Jpeg | ImageFormat::Png) {
         return Some(cover.to_vec());
     }
     let small = if fits { picture } else { picture.resize(MAX, MAX, image::imageops::FilterType::Triangle) };
@@ -141,6 +144,24 @@ pub fn shrink(cover: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_reach_the_phone_in_a_format_it_knows() {
+        let picture = |side: u32, format: ImageFormat| {
+            let mut data = Cursor::new(Vec::new());
+            image::RgbImage::from_fn(side, side, |x, y| image::Rgb([x as u8, y as u8, 90])).write_to(&mut data, format).unwrap();
+            data.into_inner()
+        };
+        for format in [ImageFormat::Bmp, ImageFormat::Gif, ImageFormat::Tiff, ImageFormat::WebP] {
+            let made = shrink(&picture(600, format)).unwrap();
+            assert_eq!(image::guess_format(&made).unwrap(), ImageFormat::Jpeg, "{format:?}");
+            assert_eq!(image::load_from_memory(&made).unwrap().width(), 600);
+        }
+        let small = picture(600, ImageFormat::Jpeg);
+        assert_eq!(shrink(&small).unwrap(), small); // untouched
+        assert_eq!(image::load_from_memory(&shrink(&picture(1500, ImageFormat::Png)).unwrap()).unwrap().width(), 1024);
+        assert!(shrink(b"not a picture").is_none());
+    }
 
     /// XLastScheduled holds binary data but is marked as text, as found in real files.
     #[test]

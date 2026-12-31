@@ -7,7 +7,7 @@ description = "Adds and removes music on an iOS 6 iPhone, iPad or iPod touch ove
 
 [dependencies]
 anyhow = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 lofty = "0.26"
 plist = "1.11"
 serde = { version = "1", features = ["derive"] }
