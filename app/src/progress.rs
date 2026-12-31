@@ -1,4 +1,4 @@
-//! A progress bar at the bottom of the terminal, with ordinary lines scrolling above it.
+//! The current song and a progress bar at the bottom of the terminal, with ordinary lines scrolling above them.
 
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::time::{Duration, Instant};
@@ -15,14 +15,19 @@ impl Progress {
     pub fn new(verbose: bool, songs: usize, total: u64) -> Self {
         // Draws nothing when the output isn't a terminal.
         let bar = ProgressBar::with_draw_target(Some(total), ProgressDrawTarget::stdout_with_hz(10));
-        let style = ProgressStyle::with_template("{bar:30.cyan/dim} {percent:>3}%  {msg}").expect("a valid template");
+        let style = ProgressStyle::with_template("{wide_msg}\n{bar:30.cyan/dim} {percent:>3}%  {prefix}").expect("a valid template");
         bar.set_style(style.progress_chars("━╸─"));
         Progress { verbose, bar, start: Instant::now(), songs, total }
     }
 
+    /// Shows which song is on its way, cut to the width of the terminal.
+    pub fn song(&self, name: &str) {
+        self.bar.set_message(name.replace(char::is_control, " "));
+    }
+
     /// `done` counts in estimated sizes, as the total does.
     pub fn update(&self, songs: usize, sent: u64, done: u64, saved: i64) {
-        self.bar.set_message(status(songs, self.songs, sent, done, self.total, saved, self.start.elapsed()));
+        self.bar.set_prefix(status(songs, self.songs, sent, done, self.total, saved, self.start.elapsed()));
         self.bar.set_position(done.min(self.total));
     }
 

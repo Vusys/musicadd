@@ -386,6 +386,8 @@ fn send_all(
                 Some(Made::Stripped(patch)) => patch.open(path),
             };
             let mut file = file.with_context(|| format!("can't open {}", path.display()))?;
+            let artist = song.artist.as_deref().map(|a| format!("{a} - ")).unwrap_or_default();
+            progress.song(&format!("{artist}{}", song.title));
             let mut left = song.bytes;
             while left > 0 {
                 let n = buf.len().min(left as usize);
@@ -408,7 +410,6 @@ fn send_all(
             }
             progress.update(songs, all.bytes, expected, all.art + all.converted);
             progress.detail(|| {
-                let artist = song.artist.as_deref().map(|a| format!("{a} - ")).unwrap_or_default();
                 let how = if matches!(made, Some(Made::Converted(_))) { ", converted" } else { "" };
                 format!("[{songs}/{}] {artist}{} ({:.1} MB{how})", tracks.len(), song.title, song.bytes as f32 / 1e6)
             });
