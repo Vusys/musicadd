@@ -37,6 +37,9 @@ Writing random data to flash, one large file, one run each:
 The finished app, 220 songs with covers (1,029 MB, two batches): 54.3 s in all, 48.7 s sending, 9.6 s importing. Removing
 them: 0.8 s. If a removed song is still paused in Music, Music later writes one harmless `item_stats` row back for it.
 
+Converting: 99 FLAC songs to AAC 256 (637 MB) took 38.6 s in all, against 30.7 s for ffmpeg alone on 16 threads of a Ryzen
+5800X. ALAC at 24-bit/48 kHz plays on the 4S.
+
 Not measured: import time for a library of thousands on a phone.
 `lctouch shot` and taps gave only a black picture here; `playctl` controls Music without the screen.
 

@@ -4,21 +4,29 @@ use crate::usb;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 
 pub const PORT: u16 = 26006;
 
 pub trait Link: Read + Write + Send {
     fn split(&self) -> Result<Box<dyn Link>>;
+    /// Ends the conversation for both halves. Dropping one half isn't enough.
+    fn hang_up(&self);
 }
 impl Link for std::os::unix::net::UnixStream {
     fn split(&self) -> Result<Box<dyn Link>> {
         Ok(Box::new(self.try_clone()?))
     }
+    fn hang_up(&self) {
+        let _ = self.shutdown(Shutdown::Write);
+    }
 }
 impl Link for TcpStream {
     fn split(&self) -> Result<Box<dyn Link>> {
         Ok(Box::new(self.try_clone()?))
+    }
+    fn hang_up(&self) {
+        let _ = self.shutdown(Shutdown::Write);
     }
 }
 

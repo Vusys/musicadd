@@ -1,5 +1,7 @@
 //! Reads what the phone needs to know from a music file, and finds the files.
 
+use crate::Track;
+use crate::convert::{self, Options, Plan, Sound};
 use crate::phone::Song;
 use anyhow::{Context, Result, bail};
 use lofty::config::ParseOptions;
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// Folders are searched for anything that looks like music. Files named directly are always tried.
 pub fn find(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    const MUSIC: [&str; 12] = ["mp3", "m4a", "m4b", "mp4", "aac", "flac", "ogg", "opus", "wav", "aif", "aiff", "wma"];
+    const MUSIC: [&str; 13] = ["mp3", "m4a", "m4b", "mp4", "aac", "flac", "ogg", "opus", "wav", "aif", "aiff", "ape", "wv"];
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir).with_context(|| format!("can't read {}", dir.display()))? {
             let entry = entry?;
@@ -45,27 +47,35 @@ fn text(s: Option<impl AsRef<str>>) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The song, and its cover exactly as it is in the file.
-pub fn read(path: &Path) -> Result<(Song, Option<Vec<u8>>)> {
+/// The song, how to send it, and its cover exactly as it is in the file.
+pub fn read(path: &Path, options: &Options) -> Result<(Track, Option<Vec<u8>>)> {
     let probe = Probe::open(path)?.guess_file_type()?;
-    let (ext, kind) = match probe.file_type() {
-        Some(FileType::Mpeg) => ("mp3", "MPEG audio file"),
-        Some(FileType::Mp4) => {
-            match Mp4File::read_from(&mut BufReader::new(File::open(path)?), ParseOptions::new())?.properties().codec() {
-                Some(Mp4Codec::AAC) => ("m4a", "AAC audio file"),
-                Some(Mp4Codec::ALAC) => ("m4a", "Apple Lossless audio file"),
-                _ => bail!("the phone can't play this kind of MP4"),
-            }
-        }
-        Some(other) => bail!("the phone can't play {other:?}, and converting isn't built yet"),
-        None => bail!("not a music file"),
+    let Some(format) = probe.file_type() else { bail!("not a kind of music file musicadd can read") };
+    let codec = if format == FileType::Mp4 {
+        Mp4File::read_from(&mut BufReader::new(File::open(path)?), ParseOptions::new())?.properties().codec()
+    } else {
+        None
     };
     let file: TaggedFile = probe.read()?;
     let sound = file.properties();
-    if sound.sample_rate().is_some_and(|r| r > 48_000) {
-        bail!("the phone can't play more than 48 kHz, and converting isn't built yet");
-    }
-    let mut song = Song { ext, kind, ms: sound.duration().as_millis() as u64, bytes: path.metadata()?.len(), ..Song::default() };
+    let apple_lossless = codec == Some(Mp4Codec::ALAC);
+    let sound = Sound {
+        playable: format == FileType::Mpeg || apple_lossless || codec == Some(Mp4Codec::AAC),
+        lossless: apple_lossless || matches!(format, FileType::Flac | FileType::Wav | FileType::Aiff | FileType::Ape | FileType::WavPack),
+        bare_aac: format == FileType::Aac,
+        rate: sound.sample_rate().unwrap_or(44_100),
+        channels: sound.channels().unwrap_or(2),
+    };
+    let ms = file.properties().duration().as_millis() as u64;
+    let plan = convert::plan(&sound, options);
+    let (ext, kind) = match plan {
+        Plan::AsIs if format == FileType::Mpeg => ("mp3", "MPEG audio file"),
+        Plan::Lossless => ("m4a", "Apple Lossless audio file"),
+        Plan::AsIs if apple_lossless => ("m4a", "Apple Lossless audio file"),
+        _ => ("m4a", "AAC audio file"),
+    };
+    let bytes = convert::estimate(plan, path.metadata()?.len(), ms, options);
+    let mut song = Song { ext, kind, ms, bytes, ..Song::default() };
     let mut cover = None;
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
         fill(&mut song, tag);
@@ -75,7 +85,7 @@ pub fn read(path: &Path) -> Result<(Song, Option<Vec<u8>>)> {
     if song.title.is_empty() {
         song.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
-    Ok((song, cover))
+    Ok((Track { path: path.into(), song, cover: None, plan, rate: sound.rate, channels: sound.channels }, cover))
 }
 
 fn fill(song: &mut Song, tag: &Tag) {

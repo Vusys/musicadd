@@ -1,31 +1,49 @@
+mod convert;
 mod phone;
 mod tags;
 mod usb;
 
 use anyhow::{Context, Result, bail, ensure};
+use convert::{Options, Plan, Queue};
 use phone::{Added, Hello, Link, List, Removed, Request, Song};
 use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::Instant;
 
 const USAGE: &str = "Adds and removes music on an iOS 6 phone over USB.
 
   musicadd add FILE|FOLDER...   add music. Songs that are already on the phone are skipped
   musicadd list                 list the phone's songs, with their IDs
-  musicadd remove ID...         remove songs, and their files, from the phone";
+  musicadd remove ID...         remove songs, and their files, from the phone
+
+Music the phone can't play, such as FLAC, is converted to AAC. That needs ffmpeg. Options for add:
+
+  --lossless    convert lossless music to Apple Lossless instead, which takes three to four times the space
+  --shrink      convert Apple Lossless files to AAC too, to save space
+  --bitrate N   kbit/s for converted AAC, 64 to 320. The default is 256";
 
 /// The phone imports one batch while the next arrives. If the cable is pulled, only unfinished batches are lost.
-const BATCH: usize = 200;
+/// Batches end with an album, so that its songs share a cover. They have at least BATCH_MIN songs, and grow up to about
+/// BATCH as long as the songs are already converted: waiting for more would leave the cable idle.
+const BATCH_MIN: usize = 10;
+const BATCH: usize = 50;
+const BATCH_LIMIT: usize = 200;
+/// How many songs to convert beyond the batch that goes out next.
+const AHEAD: usize = 64;
 
 struct Track {
     path: PathBuf,
+    /// If the song gets converted, its size here is an estimate.
     song: Song,
     cover: Option<u64>,
+    plan: Plan,
+    rate: u32,
+    channels: u8,
 }
 
 type Covers = HashMap<u64, Vec<u8>>;
@@ -34,11 +52,37 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
-        Some("add") if !rest.is_empty() => add(&rest.iter().map(PathBuf::from).collect::<Vec<_>>()),
+        Some("add") if !rest.is_empty() => {
+            let (options, paths) = options(rest)?;
+            add(&paths, options)
+        }
         Some("list") if rest.is_empty() => list(),
         Some("remove") if !rest.is_empty() => remove(rest),
         _ => bail!("{USAGE}"),
     }
+}
+
+fn options(args: &[String]) -> Result<(Options, Vec<PathBuf>)> {
+    let (mut o, mut paths, mut args) = (Options::default(), Vec::new(), args.iter());
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--lossless" => o.lossless = true,
+            "--shrink" => o.shrink = true,
+            "--bitrate" => {
+                o.bitrate = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| (64..=320).contains(n))
+                    .context("--bitrate needs a number from 64 to 320")?;
+            }
+            "--" => paths.extend(args.by_ref().map(PathBuf::from)),
+            a if a.starts_with("--") => bail!("unknown option {a}\n\n{USAGE}"),
+            a => paths.push(a.into()),
+        }
+    }
+    ensure!(!(o.lossless && o.shrink), "--lossless and --shrink ask for opposite things");
+    ensure!(!paths.is_empty(), "{USAGE}");
+    Ok((o, paths))
 }
 
 fn list() -> Result<()> {
@@ -58,24 +102,24 @@ fn remove(ids: &[String]) -> Result<()> {
 }
 
 /// Reads every file's tags, using all cores. Prints the files that can't be used.
-fn read_all(files: &[PathBuf]) -> (Vec<Track>, Covers, usize) {
+fn read_all(files: &[PathBuf], options: &Options) -> (Vec<Track>, Covers, usize) {
     let next = AtomicUsize::new(0);
     let found = Mutex::new((Vec::new(), Covers::new(), 0));
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
             s.spawn(|| {
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let read = tags::read(path);
+                    let read = tags::read(path, options);
                     let mut found = found.lock().unwrap();
                     match read {
-                        Ok((song, cover)) => {
-                            let cover = cover.map(|data| {
+                        Ok((mut track, cover)) => {
+                            track.cover = cover.map(|data| {
                                 let mut h = DefaultHasher::new();
                                 data.hash(&mut h);
                                 found.1.entry(h.finish()).or_insert(data);
                                 h.finish()
                             });
-                            found.0.push(Track { path: path.clone(), song, cover });
+                            found.0.push(track);
                         }
                         Err(e) => {
                             eprintln!("Skipped {}: {e}", path.display());
@@ -94,12 +138,12 @@ fn same(title: &str, artist: &str, album: &str, disc: u32, track: u32) -> (Strin
     (title.to_lowercase(), artist.to_lowercase(), album.to_lowercase(), disc.max(1), track)
 }
 
-fn add(paths: &[PathBuf]) -> Result<()> {
+fn add(paths: &[PathBuf], options: Options) -> Result<()> {
     let start = Instant::now();
     for p in paths {
         ensure!(p.exists(), "{} doesn't exist", p.display());
     }
-    let (mut tracks, covers, skipped) = read_all(&tags::find(paths)?);
+    let (mut tracks, covers, mut skipped) = read_all(&tags::find(paths)?, &options);
     ensure!(!tracks.is_empty(), "found no music to add");
     println!("Read {} songs in {:.1} s", tracks.len(), start.elapsed().as_secs_f32());
 
@@ -128,20 +172,31 @@ fn add(paths: &[PathBuf]) -> Result<()> {
         println!("{} already on the phone, or in the list twice", all - tracks.len());
     }
     let total: u64 = tracks.iter().map(|t| t.song.bytes).sum();
-    println!("Sending {} songs, {} MB, to {} on iOS {}", tracks.len(), total / 1_000_000, hello.model, hello.ios);
+    let converting = tracks.iter().filter(|t| t.plan != Plan::AsIs).count();
+    let about = if converting > 0 { "about " } else { "" };
+    println!("Sending {} songs, {about}{} MB, to {} on iOS {}", tracks.len(), total / 1_000_000, hello.model, hello.ios);
     ensure!(total <= hello.free, "not enough space: the phone has room for {} MB", hello.free / 1_000_000);
+    if converting > 0 {
+        let ffmpeg = std::process::Command::new("ffmpeg").arg("-version").output();
+        ensure!(ffmpeg.is_ok_and(|o| o.status.success()), "{converting} songs need converting, and ffmpeg isn't installed");
+        println!("Converting {converting} of them on the way");
+    }
     if tracks.is_empty() {
         return Ok(());
     }
 
     let sending = Instant::now();
-    let batches = tracks.len().div_ceil(BATCH);
+    let queue = Queue::new(&tracks, options)?;
     let mut replies = link.split()?;
+    let (batch_sent, batches) = mpsc::channel();
     let (sent, done) = std::thread::scope(|s| {
+        for _ in 0..queue.workers() {
+            s.spawn(|| queue.work());
+        }
         // Listens while songs go out, so that neither side waits for the other.
         let listener = s.spawn(move || -> Result<(usize, u64, usize)> {
             let (mut added, mut ms, mut refused) = (0, 0, 0);
-            for _ in 0..batches {
+            for () in batches {
                 match phone::receive::<Added>(&mut *replies)? {
                     Ok(a) => (added, ms) = (added + a.added, ms + a.ms),
                     Err(e) => {
@@ -152,62 +207,170 @@ fn add(paths: &[PathBuf]) -> Result<()> {
             }
             Ok((added, ms, refused))
         });
-        let sent = send_all(&mut *link, &tracks, &covers, total);
+        let sent = send_all(&mut *link, &tracks, &covers, total, &queue, batch_sent);
         let wire = sending.elapsed().as_secs_f32();
+        queue.stop();
         if sent.is_err() {
-            drop(link); // the listener still hears about the batches that arrived whole
+            link.hang_up(); // the listener still hears about the batches that arrived whole
         }
-        (sent.map(|()| wire), listener.join().unwrap())
+        (sent.map(|s| (wire, s)), listener.join().unwrap())
     });
-    // If the phone gave a reason, that says more than a broken connection does.
-    let (added, ms, refused) = done?;
-    let wire = sent?;
-    let (mb, secs) = (total as f32 / 1e6, sending.elapsed().as_secs_f32());
+    let ((wire, Sent { bytes, failed }), (added, ms, refused)) = match (sent, done) {
+        (Ok(s), Ok(d)) => (s, d),
+        (Err(ours), Err(phones)) => bail!("{ours:#} ({phones:#}). Run the same command again to carry on"),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    skipped += failed;
+    let (mb, secs) = (bytes as f32 / 1e6, sending.elapsed().as_secs_f32());
     println!("Added {added} songs, {mb:.0} MB, in {secs:.1} s ({:.1} MB/s)", mb / secs);
     println!("Sending took {wire:.1} s, importing on the phone {:.1} s", ms as f32 / 1000.0);
-    ensure!(refused == 0, "{refused} of {batches} batches weren't added. Run the same command again to retry them");
     if skipped > 0 {
         println!("{skipped} files were skipped, see above");
     }
+    ensure!(refused == 0, "{refused} batches weren't added. Run the same command again to retry them");
     Ok(())
 }
 
-fn send_all(link: &mut dyn Link, tracks: &[Track], covers: &Covers, total: u64) -> Result<()> {
+struct Sent {
+    bytes: u64,
+    failed: usize,
+}
+
+/// Where the batch that starts at `from` ends.
+fn batch_end(tracks: &[Track], from: usize, ready: impl Fn(usize) -> bool) -> usize {
+    let album = |i: usize| (&tracks[i].song.album, tracks[i].cover);
+    let last = tracks.len().min(from + BATCH_LIMIT);
+    let next = |at: usize| (at..last).find(|&i| album(i) != album(i - 1)).unwrap_or(last);
+    let mut end = next(from + BATCH_MIN);
+    while end < last && end < from + BATCH {
+        let more = next(end + 1);
+        if !(end..more).all(&ready) {
+            break;
+        }
+        end = more;
+    }
+    end
+}
+
+fn send_all(
+    link: &mut dyn Link,
+    tracks: &[Track],
+    covers: &Covers,
+    total: u64,
+    queue: &Queue,
+    batch_sent: mpsc::Sender<()>,
+) -> Result<Sent> {
     let show = std::io::stdout().is_terminal();
-    let (start, mut sent, mut percent) = (Instant::now(), 0, u64::MAX);
+    let start = Instant::now();
+    let mut all = Sent { bytes: 0, failed: 0 };
+    let (mut expected, mut percent) = (0, u64::MAX); // expected counts in estimated sizes, as total does
     let mut buf = vec![0; 1 << 20];
-    for batch in tracks.chunks(BATCH) {
-        let mut order: Vec<u64> = batch.iter().filter_map(|t| t.cover).collect();
+    let mut from = 0;
+    queue.allow(AHEAD);
+    while from < tracks.len() {
+        let end = batch_end(tracks, from, |i| queue.ready(i));
+        queue.allow(end + AHEAD);
+        let mut ready = Vec::new(); // song, file to send, whether to delete it afterwards, estimated size
+        for (i, t) in tracks.iter().enumerate().take(end).skip(from) {
+            let made = queue.take(i);
+            let converted = made.is_some();
+            let file = made.unwrap_or_else(|| Ok(t.path.clone())).and_then(|p| Ok((p.metadata()?.len(), p)));
+            match file {
+                Ok((bytes, path)) => ready.push((Song { bytes, ..t.song.clone() }, t.cover, path, converted, t.song.bytes)),
+                Err(e) => {
+                    eprintln!("{}Skipped {}: {e}", if show { "\r" } else { "" }, t.path.display());
+                    all.failed += 1;
+                }
+            }
+        }
+        from = end;
+        if ready.is_empty() {
+            continue;
+        }
+        let mut order: Vec<u64> = ready.iter().filter_map(|r| r.1).collect();
         order.sort_unstable();
         order.dedup();
         let pictures: Vec<(u64, Vec<u8>)> = order.iter().filter_map(|h| Some((*h, tags::shrink(&covers[h])?))).collect();
-        let songs: Vec<Song> = batch
-            .iter()
-            .map(|t| Song { cover: pictures.iter().position(|(h, _)| Some(*h) == t.cover).map(|i| i as u32), ..t.song.clone() })
-            .collect();
-        phone::send(link, &Request::Add { songs: songs.iter().collect(), covers: pictures.iter().map(|(_, p)| p.len() as u64).collect() })?;
+        for (song, cover, ..) in &mut ready {
+            song.cover = pictures.iter().position(|(h, _)| Some(*h) == *cover).map(|i| i as u32);
+        }
+        let sizes = pictures.iter().map(|(_, p)| p.len() as u64).collect();
+        phone::send(link, &Request::Add { songs: ready.iter().map(|r| &r.0).collect(), covers: sizes })?;
+        let _ = batch_sent.send(()); // only fails if the listener has already stopped with an error
         for (_, p) in &pictures {
             link.write_all(p)?;
         }
-        for t in batch {
-            let mut file = File::open(&t.path).with_context(|| format!("can't open {}", t.path.display()))?;
-            let mut left = t.song.bytes;
+        for (song, _, path, converted, estimate) in &ready {
+            let mut file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+            let mut left = song.bytes;
             while left > 0 {
                 let n = buf.len().min(left as usize);
-                file.read_exact(&mut buf[..n]).with_context(|| format!("{} changed while it was being sent", t.path.display()))?;
+                file.read_exact(&mut buf[..n]).with_context(|| format!("{} changed while it was being sent", path.display()))?;
                 link.write_all(&buf[..n])?;
                 left -= n as u64;
-                sent += n as u64;
-                if show && sent * 100 / total != percent {
-                    percent = sent * 100 / total;
-                    print!("\r{percent:3}%  {:.1} MB/s ", sent as f32 / 1e6 / start.elapsed().as_secs_f32());
+                all.bytes += n as u64;
+                let now = (expected + estimate * (song.bytes - left) / song.bytes) * 100 / total;
+                if show && now != percent {
+                    percent = now;
+                    print!("\r{percent:3}%  {:.1} MB/s ", all.bytes as f32 / 1e6 / start.elapsed().as_secs_f32());
                     std::io::stdout().flush()?;
                 }
+            }
+            expected += estimate;
+            if *converted {
+                std::fs::remove_file(path)?;
             }
         }
     }
     if show {
         println!();
     }
-    Ok(())
+    Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    fn track(album: &str, path: &str, bytes: u64) -> Track {
+        let song = Song { title: "x".into(), album: Some(album.into()), bytes, ext: "mp3", ..Song::default() };
+        Track { path: path.into(), song, cover: None, plan: Plan::AsIs, rate: 44_100, channels: 2 }
+    }
+
+    #[test]
+    fn batches_end_with_an_album() {
+        let sizes = [6, 6, 40, 20, 300, 5];
+        let tracks: Vec<Track> = sizes.iter().enumerate().flat_map(|(a, n)| (0..*n).map(move |_| track(&a.to_string(), "", 1))).collect();
+        let ends = |ready: fn(usize) -> bool| {
+            let (mut ends, mut from) = (Vec::new(), 0);
+            while from < tracks.len() {
+                from = batch_end(&tracks, from, ready);
+                ends.push(from);
+            }
+            ends
+        };
+        assert_eq!(ends(|_| true), [52, 252, 372, 377]);
+        assert_eq!(ends(|_| false), [12, 52, 72, 272, 372, 377]);
+    }
+
+    #[test]
+    fn a_file_that_vanishes_ends_the_transfer() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut link = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut far, _) = server.accept().unwrap();
+        let near = link.split().unwrap();
+        let reader = std::thread::spawn(move || far.read_to_end(&mut Vec::new()).unwrap());
+        let file = std::env::temp_dir().join(format!("musicadd-short-{}", std::process::id()));
+        std::fs::write(&file, b"four").unwrap();
+        let tracks = [track("a", file.to_str().unwrap(), 4), track("a", "/nonexistent", 4)];
+        let queue = Queue::new(&tracks, Options::default()).unwrap();
+        // A file that is already gone is skipped, and the rest still goes out.
+        let sent = send_all(&mut link, &tracks, &Covers::new(), 8, &queue, mpsc::channel().0).unwrap();
+        assert_eq!((sent.bytes, sent.failed), (4, 1));
+        link.hang_up();
+        assert!(reader.join().unwrap() > 4); // ends even though the other half is still open
+        drop(near);
+        std::fs::remove_file(file).unwrap();
+    }
 }
