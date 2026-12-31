@@ -40,7 +40,12 @@ them: 0.8 s. If a removed song is still paused in Music, Music later writes one 
 Converting: 99 FLAC songs to AAC 256 (637 MB) took 38.6 s in all, against 30.7 s for ffmpeg alone on 16 threads of a Ryzen
 5800X. ALAC at 24-bit/48 kHz plays on the 4S.
 
-Not measured: import time for a library of thousands on a phone.
+A big library, still on the 4S: 5,000 four-second MP3s with 417 covers, 1,000 at a time. Importing took 20, 27, 37, 54 and
+39 s per thousand. The cost is per song: 200-song batches were no faster than 50-song ones. 110 normal songs (514 MB) into
+those 5,000 then took 26.2 s, 19.6 MB/s, the same as into an empty library, because importing overlaps with sending.
+`integrity_check` was ok, Music played from it, and removing all 5,110 took 27 s.
+
+Not measured: a single 16 GB transfer.
 `lctouch shot` and taps gave only a black picture here; `playctl` controls Music without the screen.
 
 ## Storage
