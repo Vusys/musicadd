@@ -1,0 +1,103 @@
+name: Build
+
+# Tests and builds both halves on every push. To release: set the version in phone/control and app/Cargo.toml, commit,
+# then push a matching tag such as v0.2.
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: x86_64-unknown-linux-musl # needs nothing from the system it runs on
+    steps:
+      - uses: actions/checkout@v7
+
+      # Both halves carry a version, and the tag has to agree with them.
+      - name: Check versions
+        run: |
+          phone="$(sed -n 's/^Version: *//p' phone/control)"
+          app="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml)"
+          if [ "$app" != "$phone" ] && [ "$app" != "$phone.0" ]; then
+            echo "::error::phone/control says $phone, but app/Cargo.toml says $app."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$phone" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version is $phone."
+            exit 1
+          fi
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          rustup toolchain install stable --profile minimal --component clippy --target "$TARGET"
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ hashFiles('Cargo.lock') }}
+
+      - run: cargo clippy --locked --release --all-targets --target "$TARGET" -- -D warnings
+      - run: cargo test --locked --release --target "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET"
+
+      - name: Pack
+        run: |
+          name="musicadd-$(sed -n 's/^Version: *//p' phone/control)-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/musicadd" README.md LICENSE "dist/$name"
+          strip "dist/$name/musicadd"
+          "dist/$name/musicadd" --version
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  phone:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Vusys/legacy-ios-actions/setup@v1
+      - run: make -C phone package FINALPACKAGE=1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: phone
+          path: phone/packages/*.deb
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [app, phone]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'END'
+          You need both files: the `.deb` goes on the phone, and the `.tar.gz` is the app for your computer (64-bit Linux).
+          The [README](https://github.com/Vusys/musicadd#install) says how to install them.
+          END
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --generate-notes --notes-file notes.md --title "musicadd $GITHUB_REF_NAME"

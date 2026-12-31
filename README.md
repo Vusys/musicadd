@@ -28,11 +28,15 @@ MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, 
 
 ## Install
 
-You need a jailbroken device on iOS 6, and Linux with `usbmuxd`.
+You need a jailbroken device on iOS 6, and 64-bit Linux with `usbmuxd`. Get both files from the
+[latest release](https://github.com/Vusys/musicadd/releases/latest).
 
-1. Phone, with [Theos](https://theos.dev): `make -C phone package FINALPACKAGE=1`, copy `phone/packages/*.deb` to the phone
-   and run `dpkg -i` on it. Open Music once if you never have.
-2. Computer: `cargo install --path app`
+1. Phone: copy the `.deb` to it and run `dpkg -i` on that as root. Open Music once if you never have.
+2. Computer: unpack the `.tar.gz` and put `musicadd` somewhere on your `PATH`, such as `~/.local/bin`.
+3. Plug the phone in and run `musicadd phones` to see that it's there.
+
+To build them yourself, run `make -C phone package FINALPACKAGE=1` with [Theos](https://theos.dev), and
+`cargo install --path app`.
 
 ## How it works
 
