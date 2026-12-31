@@ -1,6 +1,6 @@
 //! The conversation with `musicadd serve` on the phone. phone/main.m describes the messages.
 
-use crate::usb;
+use crate::usb::{self, Phone};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
@@ -55,6 +55,8 @@ pub struct Entry {
     pub album: String,
     pub track: u32,
     pub disc: u32,
+    /// Under /var/mobile/Media.
+    pub path: String,
 }
 
 #[derive(Deserialize)]
@@ -107,23 +109,38 @@ pub struct Song {
     pub kind: &'static str,
 }
 
-/// The one phone on USB. MUSICADD_ADDR=host:port connects elsewhere instead, which is how the VM is tested.
-pub fn connect() -> Result<Box<dyn Link>> {
+pub const NO_PHONE: &str = "no phone found. Is it plugged in, and switched on?";
+
+/// Connects to the phone that `want` describes, or the only one there is, or asks. Also returns how to call it.
+/// MUSICADD_ADDR=host:port connects elsewhere instead, which is how the VM is tested.
+pub fn connect(want: Option<&str>) -> Result<(Box<dyn Link>, Option<String>)> {
     if let Ok(addr) = std::env::var("MUSICADD_ADDR") {
-        return Ok(Box::new(TcpStream::connect(&addr).with_context(|| format!("can't connect to {addr}"))?));
+        return Ok((Box::new(TcpStream::connect(&addr).with_context(|| format!("can't connect to {addr}"))?), None));
     }
-    let mut phones = usb::phones()?;
-    if let Ok(want) = std::env::var("MUSICADD_PHONE") {
-        phones.retain(|p| p.serial == want);
+    let phones = usb::phones()?;
+    let phone = choose(&phones, want)?;
+    Ok((Box::new(usb::connect(phone, PORT)?), Some(phone.describe())))
+}
+
+fn choose<'a>(phones: &'a [Phone], want: Option<&str>) -> Result<&'a Phone> {
+    let list = |phones: &[&Phone]| phones.iter().enumerate().map(|(i, p)| format!("\n  {}  {p}", i + 1)).collect::<String>();
+    let all: Vec<&Phone> = phones.iter().collect();
+    ensure!(!all.is_empty(), NO_PHONE);
+    let fit: Vec<&Phone> = match want {
+        Some(w) => all.iter().copied().filter(|p| p.matches(w)).collect(),
+        None => all.clone(),
+    };
+    match (&fit[..], want) {
+        ([one], _) => return Ok(one),
+        ([], w) => bail!("no phone matches {:?}. Connected:{}", w.unwrap_or_default(), list(&all)),
+        _ => {}
     }
-    match &phones[..] {
-        [] => bail!("no phone found over USB"),
-        [one] => Ok(Box::new(usb::connect(one, PORT)?)),
-        many => {
-            let ids: Vec<_> = many.iter().map(|p| p.serial.as_str()).collect();
-            bail!("more than one phone is connected. Set MUSICADD_PHONE to one of: {}", ids.join(", "))
-        }
-    }
+    eprintln!("{} phones are connected:{}", fit.len(), list(&fit));
+    let Some(answer) = crate::ask(&format!("Which one? [1-{}]", fit.len()))? else {
+        bail!("choose one with --phone, for example --phone {}", &fit[0].serial[..fit[0].serial.len().min(6)]);
+    };
+    let n = answer.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    n.and_then(|n| fit.get(n).copied()).context("that isn't one of them")
 }
 
 pub fn send(link: &mut (impl Write + ?Sized), request: &Request) -> Result<()> {
@@ -158,4 +175,23 @@ pub fn receive<T: DeserializeOwned>(link: &mut (impl Read + ?Sized)) -> Result<R
 pub fn ask<T: DeserializeOwned>(link: &mut dyn Link, request: &Request) -> Result<T> {
     send(link, request)?;
     receive(link)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choosing_a_phone() {
+        let phone = |serial: &str, name: &str, board: &str| Phone::new(serial, 1, name, board, "6.0");
+        let phones = [phone("aaa111", "iPhone", "N94AP"), phone("bbb222", "Bob's 5", "N41AP")];
+        let pick = |w: &str| choose(&phones, Some(w)).map(|p| p.serial.as_str()).map_err(|e| e.to_string());
+        assert_eq!(pick("iphone 5").unwrap(), "bbb222");
+        assert_eq!(pick("iPhone 4s").unwrap(), "aaa111");
+        assert_eq!(pick("bob's 5").unwrap(), "bbb222");
+        assert_eq!(pick("BBB").unwrap(), "bbb222");
+        assert!(pick("ipad").unwrap_err().contains("iPhone 4S"));
+        assert_eq!(choose(&phones[..1], None).unwrap().serial, "aaa111");
+        assert!(choose(&[], None).is_err());
+    }
 }

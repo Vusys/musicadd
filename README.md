@@ -5,14 +5,20 @@ Songs land in Apple's own Music app, with their covers, ready to play.
 
 ```
 musicadd add ~/Music/Album another.mp3   # files or folders; songs already on the phone are skipped
+musicadd sync ~/Music/Phone              # the same, and deletes songs that are gone from the folder
 musicadd list                            # songs, with their IDs
 musicadd remove ID...                    # removes songs and their files
+musicadd phones                          # what's connected
 ```
+
+`sync` shows what it will delete and asks first. It only deletes songs that musicadd put on the phone, and `--dry-run` shows
+the plan without doing anything. Songs count as the same if title, artist, album, disc and track number match, so changing
+those in your files sends the song again, and changing anything else doesn't.
 
 An iPhone 5 took 1,122 songs (10.4 GB) in 6 minutes 27 seconds. On an iPhone 4S, 99 FLAC songs took 39 seconds, converting included.
 
 MP3, AAC and Apple Lossless up to 48 kHz are sent as they are. FLAC, WAV, AIFF, Ogg, Opus, APE, WavPack and anything above
-48 kHz is converted to AAC first, which needs `ffmpeg`. Your own files are never changed. Options for `add`:
+48 kHz is converted to AAC first, which needs `ffmpeg`. Your own files are never changed. Options for `add` and `sync`:
 
 - `--lossless`: convert lossless music to Apple Lossless instead of AAC
 - `--shrink`: convert Apple Lossless files to AAC too, to save space
@@ -48,5 +54,6 @@ Deleting music in Settings leaves its covers on the phone. `musicadd covers` on 
 Syncing with iTunes afterwards is untested, and may erase songs that iTunes didn't add.
 Songs are kept in `/var/mobile/Media/MusicAdd`.
 
-With more than one phone connected, set `MUSICADD_PHONE` to the serial number. `MUSICADD_ADDR=host:port` connects over TCP
+With more than one phone connected, musicadd asks which one. To say it up front, use `--phone` or set `MUSICADD_PHONE` to a
+name, a model such as `"iphone 4s"`, or the start of a serial number. `MUSICADD_ADDR=host:port` connects over TCP
 instead of USB, for testing against a VM through an SSH tunnel.
